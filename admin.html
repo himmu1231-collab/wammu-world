@@ -7,6 +7,7 @@
 <section><b>Game mode</b><div id="modes"></div><b>Time</b><div id="times"></div><input id="note" maxlength="80" placeholder="Announcement"><button id="sayB">Send</button></section>
 <section><b>Players</b> · money amount <input id="amount" type="number" value="1000" style="width:110px"><div id="players"></div></section>
 <section><b>Add to the world, in front of the chosen player</b><br><select id="target"></select><select id="what"></select><input id="words" maxlength="30" placeholder="Sign text"><button id="addB">Add</button><button id="undoB">Remove last</button></section>
+<section><b>All players who have played</b> <span id="total"></span> <button id="csvB">Download list</button><div id="history" style="max-height:320px;overflow:auto"></div></section>
 <section><b>Banned</b><div id="banned"></div></section></div>
 <script>
 const $=id=>document.getElementById(id);let key='',timer=0;
@@ -15,6 +16,15 @@ async function call(url,body){const r=await fetch(url,{method:body?'POST':'GET',
 async function run(a){try{await call('/api/action',a);$('msg').textContent='Done.';refresh()}catch(e){$('msg').textContent=e.message}}
 function btn(text,fn,on){const b=document.createElement('button');b.textContent=text;if(on)b.className='on';b.onclick=fn;return b}
 function options(sel,list){const old=sel.value;sel.replaceChildren(...list.map(([v,t])=>new Option(t,v)));if(list.some(x=>x[0]===old))sel.value=old}
+let all={};try{all=JSON.parse(localStorage.getItem('wammu-history'))||{}}catch(e){}
+const when=t=>new Date(t).toLocaleString();
+function showHistory(now){for(const[id,h]of Object.entries(now||{})){const o=all[id];all[id]={name:h.name,first:Math.min(h.first,o?o.first:h.first),last:Math.max(h.last,o?o.last:0),visits:Math.max(h.visits,o?o.visits:0)}}
+  try{localStorage.setItem('wammu-history',JSON.stringify(all))}catch(e){}
+  const rows=Object.values(all).sort((a,b)=>b.last-a.last);$('total').textContent='('+rows.length+')';
+  $('history').replaceChildren(...rows.map(h=>{const d=document.createElement('div');d.textContent=h.name+' · last played '+when(h.last);return d}))}
+function download(){const cell=v=>'"'+String(v).replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"';
+  const text=['Name,First played,Last played,Visits',...Object.values(all).map(h=>[h.name,when(h.first),when(h.last),h.visits].map(cell).join(','))].join('\n');
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'text/csv'}));a.download='wammu-players.csv';a.click()}
 async function refresh(){try{const{players,state}=await(await call('/api/state')).json();$('main').hidden=false;$('login').hidden=true;
   $('modes').replaceChildren(...['normal','peace','chaos','moon','giant','tiny'].map(m=>btn(m,()=>run({type:'mode',value:m}),state.mode===m)));
   $('times').replaceChildren(...[['auto',null],['morning',7],['noon',12],['sunset',18],['night',23]].map(([n,v])=>btn(n,()=>run({type:'time',value:v}),state.time===v)));
@@ -25,11 +35,13 @@ async function refresh(){try{const{players,state}=await(await call('/api/state')
       ...['god','ammo','fly','speed'].map(k=>btn(k,()=>run({type:'power',id:p.id,value:k}),p[k])),
       btn('Kick',()=>run({type:'kick',id:p.id})),btn('Ban',()=>run({type:'ban',id:p.id})),btn('Ban + IP',()=>run({type:'ban',id:p.id,ip:true})));return d}));
   if(!players.length)$('players').textContent='Nobody online.';
+  showHistory(state.history);
   options($('target'),players.map(p=>[p.id,p.name]));
   $('banned').replaceChildren(...Object.entries(state.banned).map(([id,n])=>btn('Unban '+n,()=>run({type:'unban',id}))))}
  catch(e){$('msg').textContent=e.message;$('main').hidden=true;$('login').hidden=false;clearInterval(timer)}}
 options($('what'),[['tree','Tree'],['ramp','Jump ramp'],['sign','Signboard'],...['sport','sedan','taxi','truck','auto','monster','bike','hatch','jeep','supercar','bus','tractor','ambulance'].map(k=>['car:'+k,'Car: '+k])]);
 $('login').onsubmit=e=>{e.preventDefault();key=$('key').value;$('msg').textContent='';clearInterval(timer);timer=setInterval(refresh,3000);refresh()};
+$('csvB').onclick=download;
 $('sayB').onclick=()=>run({type:'say',text:$('note').value});$('undoB').onclick=()=>run({type:'undo'});
 $('addB').onclick=()=>{const[what,kind]=$('what').value.split(':');run({type:'add',id:$('target').value,what,kind,text:$('words').value})};
 </script></body></html>

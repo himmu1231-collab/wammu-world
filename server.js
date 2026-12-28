@@ -5,14 +5,33 @@ const http=require('http'),crypto=require('crypto'),fs=require('fs'),path=requir
 const PORT=+process.env.PORT||3000,MAX=+process.env.MAX_PLAYERS||20,TRUST_PROXY=process.env.TRUST_PROXY==='1';
 const PASSWORD=process.env.ADMIN_PASSWORD||crypto.randomBytes(9).toString('base64url');
 if(PASSWORD.length<10){console.error('ADMIN_PASSWORD must be at least 10 characters.');process.exit(1)}
-const FILES={'/':['public/index.html','text/html'],'/index.html':['public/index.html','text/html'],'/net.js':['public/net.js','text/javascript'],'/admin':['admin.html','text/html']};
+const FILES={'/':['public/index.html','text/html'],'/index.html':['public/index.html','text/html'],'/net.js':['public/net.js','text/javascript'],'/extra.js':['public/extra.js','text/javascript'],'/admin':['admin.html','text/html']};
 const STATE=path.join(__dirname,'state.json');
 const RANKS=['','VIP','Police Chief','Boss','Don','Admin'],MODES=['normal','peace','chaos','moon','giant','tiny'],POWERS=['god','ammo','fly','speed'],CARS=['sport','sedan','taxi','truck','auto','monster','bike','hatch','jeep','supercar','bus','tractor','ambulance'];
-let state={banned:{},bannedIps:{},players:{},mode:'normal',time:null,objects:[],note:null};
+let state={banned:{},bannedIps:{},players:{},mode:'normal',time:null,objects:[],note:null,history:{}};
 try{Object.assign(state,JSON.parse(fs.readFileSync(STATE,'utf8')))}catch(e){if(e.code!=='ENOENT'){console.error('state.json is damaged:',e.message);process.exit(1)}}
 function save(){try{fs.writeFileSync(STATE+'.tmp',JSON.stringify(state,null,1));fs.renameSync(STATE+'.tmp',STATE)}catch(e){console.error('Could not save:',e.message)}}
 const clients=new Map();let dirty=true;
-const publicState=()=>{const{bannedIps,...rest}=state;return rest};
+const publicState=()=>{const{bannedIps,history,...rest}=state;return rest};
+
+// ---------- chat and the list of everyone who has played ----------
+const chatLog=[];
+function chat(c,m){
+  const text=typeof m.text==='string'?m.text.trim().slice(0,120):'';
+  if(!text||!c.name||Date.now()-(c.chatAt||0)<700)return;c.chatAt=Date.now();
+  if(m.to){const to=clients.get(String(m.to));if(!to||!to.id||to===c)return send(c,{t:'chat',system:true,text:'That player is not online now.'});
+    const out={t:'chat',private:true,from:c.name,fromPeer:c.peer,to:to.name||'player',toPeer:to.peer,text,at:Date.now()};send(to,out);send(c,out);return} // private messages are never stored
+  const out={t:'chat',from:c.name,fromPeer:c.peer,text,at:Date.now()};chatLog.push(out);if(chatLog.length>50)chatLog.shift();
+  for(const o of clients.values())if(o.id)send(o,out);
+}
+function remember(c){
+  const name=typeof c.presence.n==='string'?c.presence.n.replace(/[\x00-\x1f]/g,'').slice(0,14):'';
+  if(!name||name===c.name)return;c.name=name;
+  const now=Date.now(),h=state.history[c.id]||(state.history[c.id]={name,first:now,visits:0});
+  h.name=name;h.last=now;if(!c.counted){c.counted=true;h.visits++}
+  const ids=Object.keys(state.history);if(ids.length>2000)delete state.history[ids[0]];
+  console.log('PLAYED '+JSON.stringify(name)+' '+c.id);save();
+}
 
 // ---------- a small WebSocket ----------
 function frame(op,data){const n=data.length,h=n<126?Buffer.from([128|op,n]):n<65536?Buffer.from([128|op,126,n>>8,n&255]):(()=>{const b=Buffer.alloc(10);b[0]=128|op;b[1]=127;b.writeBigUInt64BE(BigInt(n),2);return b})();return Buffer.concat([h,data])}
@@ -35,13 +54,15 @@ function onData(c,chunk){
 function onMessage(c,text){
   if(++c.count>60)return drop(c); // more than 60 messages a second
   let m;try{m=JSON.parse(text)}catch(e){return drop(c)}
+  if(!m||typeof m!=='object')return drop(c);
   if(m.t==='hello'&&!c.id){
     if(typeof m.token!=='string'||!/^[a-f0-9]{32}$/.test(m.token))return drop(c);
     c.id=crypto.createHash('sha256').update(m.token).digest('hex').slice(0,16);
     if(state.banned[c.id]||state.bannedIps[c.ip]){send(c,{t:'banned'});return setTimeout(()=>drop(c),200)}
-    send(c,{t:'welcome',id:c.id,peer:c.peer});send(c,{t:'state',state:publicState()});dirty=true;
+    send(c,{t:'welcome',id:c.id,peer:c.peer});send(c,{t:'state',state:publicState()});send(c,{t:'history',list:chatLog});dirty=true;
+  }else if(m.t==='chat'&&c.id){chat(c,m);
   }else if(m.t==='presence'&&c.id&&m.p&&typeof m.p==='object'&&!Array.isArray(m.p)){
-    if(JSON.stringify(m.p).length>4096)return;c.presence=m.p;dirty=true;
+    if(JSON.stringify(m.p).length>4096)return;c.presence=m.p;dirty=true;remember(c);
   }
 }
 setInterval(()=>{if(!dirty)return;dirty=false;const peers=[...clients.values()].filter(c=>c.id).map(c=>({peer:c.peer,by:c.id,presence:c.presence}));for(const c of clients.values())if(c.id)send(c,{t:'peers',peers})},66);
@@ -97,6 +118,8 @@ server.on('upgrade',(req,socket)=>{
   if(clients.size>=MAX){send(c,{t:'full'});return socket.end()}
   clients.set(c.peer,c);socket.on('data',d=>onData(c,d));
 });
+// Hosting proxies keep connections open longer than Node does by default, which can cause 502 errors.
+server.keepAliveTimeout=120000;server.headersTimeout=121000;
 server.listen(PORT,()=>{console.log('Wammu World: http://localhost:'+PORT+'   console: /admin');if(!process.env.ADMIN_PASSWORD)console.log('Admin password for this run: '+PASSWORD);console.log('Type "help" for commands.')});
 
 // ---------- terminal console ----------
